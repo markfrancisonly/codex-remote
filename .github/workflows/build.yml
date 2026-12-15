@@ -104,6 +104,10 @@ jobs:
         with:
           context: .
           platforms: linux/${{ matrix.arch }}
+          # Refresh the base and installed packages even if the base digest
+          # is unchanged. The digest push below reuses these tested layers.
+          pull: ${{ github.event_name == 'schedule' }}
+          no-cache: ${{ github.event_name == 'schedule' }}
           load: true
           tags: codex-remote:smoke
           labels: ${{ steps.meta.outputs.labels }}
