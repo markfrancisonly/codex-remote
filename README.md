@@ -1,7 +1,8 @@
-# codex — OpenAI Codex remote control, containerized
+# codex-remote
 
-A permanent Codex host for this Docker host: one container that runs 24/7,
-connects outbound to ChatGPT, and shows up in the ChatGPT mobile app as a
+Run OpenAI Codex remote control in Docker on an amd64 or arm64 host.
+
+One container runs 24/7, connects outbound to ChatGPT, and shows up in the ChatGPT mobile app as a
 device you can drive. A supervisor monitors the connection and reports its
 state through the container healthcheck.
 
@@ -104,9 +105,8 @@ recreations and image rebuilds.
   and with no network validation — it rewrites `auth.json` and drops the
   tokens. Don't run it in this container.
 - The grant has no fixed lifetime. Codex refreshes the access-token JWT
-  5 minutes before
-  its `exp`, the refresh token rotates, and `auth.json` carries no expiry
-  field at all. If the grant is ever revoked, the bridge starts failing and
+  5 minutes before it expires. The refresh token rotates, and `auth.json`
+  has no expiry field. If the grant is ever revoked, the bridge starts failing and
   the supervisor escalates to `login-required` on its own.
 
 ## What it supervises, and why (design)
@@ -192,94 +192,6 @@ that an over-strict or malformed one makes *every* codex invocation fail at
 startup (the supervisor classifies that as `fatal` and parks instead of
 crash-looping).
 
-## Persistence: what the phone remembers
-
-`./data/codex` must survive, or every paired client has to re-pair:
-
-- `auth.json` — the login itself (mode 0600)
-- `installation_id` — the device identity sent on every connect; regenerated
-  if deleted
-- `state_5.sqlite` (+`-wal`/`-shm`) — holds `remote_control_enrollments`
-  (`websocket_url`, `account_id`, `server_id`, `environment_id`, …). The
-  hostname is **not** part of the primary key, so renaming the container does
-  not orphan the enrollment
-- `config.toml`, `skills/`
-
-The supervisor logs the device name and `installation_id` at every boot — a
-changed installation id is the signal that pairing is about to break.
-
-## Operations cheat-sheet
-
-```bash
-docker logs -f codex                          # supervisor + app-server logs
-docker ps                                     # unhealthy = needs you (see the state table)
-docker exec codex codex-rc-status             # bridge status, ~20ms
-docker exec -it codex codex-login             # sign in / re-sign in, live
-docker exec -it codex codex-login --force     # replace a working login
-docker exec -it codex codex-pair              # pairing code for a new client, waits for the claim
-docker exec codex cat /run/codex/state        # supervisor state
-docker exec codex cat /run/codex/state-history
-docker exec codex cat /run/codex/bridge-status
-docker exec codex tail -50 /run/codex/codex.log
-docker exec -it codex bash                    # a shell next to the agent
-docker exec codex sqlite3 /root/.codex/logs_2.sqlite \
-  "select datetime(ts,'unixepoch'), level, feedback_log_body from logs \
-   where target like '%remote_control%' order by id desc limit 20"
-```
-
-`bridge-status`, `codex.log`, `codex-rc-status` and `codex-pair` all
-need a running app-server, so they are absent or fail while the supervisor is
-parked in `login-required` or `fatal`. `state`, `state-history` and the sqlite
-log survive everything.
-
-## Recovery playbook
-
-**`login-required`** — the supervisor has no usable ChatGPT grant, so there is
-**no app-server running at all**: `codex-rc-status` and `codex remote-control
-pair` both fail until this clears, which is expected. Read the code from
-`docker logs codex` (or your webhook) and use it, or run
-`docker exec -it codex codex-login` for a fresh one. Nothing needs restarting.
-
-If the supervisor escalated here from a *working* login it thought was
-rejected, it restores the previous credential automatically when nobody signs
-in, and retries with it — so a false alarm heals itself rather than leaving
-you locked out.
-
-**`bridge-errored`** — the login is fine but the host cannot reach ChatGPT.
-The app-server is already retrying on its own (30s-capped sawtooth), so the
-supervisor deliberately does **not** restart it; it bounces it once after
-`CODEX_BRIDGE_RESTART_MINUTES`. Check `docker exec codex codex-rc-status
---json`, then egress to `chatgpt.com`, then OpenAI status. Nothing to do
-locally in most cases.
-
-**`probe-failed`** — the container cannot read its own status. Usually the
-experimental JSON-RPC method moved in a Codex release. Rebuild (`./build.sh`)
-— the build asserts the method exists and will fail loudly instead.
-
-**Re-pairing a phone** — pairing survives recreation as long as
-`./data/codex` does. If `installation_id` changes (it is regenerated when
-deleted), every client must pair again: `docker exec -it codex codex-pair`.
-
-## Updating
-
-```bash
-cd /docker/codex
-docker compose pull && ./recreate.sh    # the published image
-./build.sh && ./recreate.sh             # or build it here
-```
-
-`build.sh` resolves the newest Codex release and passes it as a build arg.
-Plain `docker compose build --pull` is **not** enough on its own: with
-`CODEX_VERSION=latest` the install layer has a constant cache key, so the
-build is a no-op and the image keeps shipping the release it was first built
-with.
-
-The supervisor checks the release channel every `CODEX_UPDATE_INTERVAL_HOURS`
-and logs (and pushes) when a newer release exists. `CODEX_AUTO_UPDATE=1`
-installs into `./data/codex` instead and bounces the app-server — convenient,
-but it skips the build-time schema assertion and each release is ~324MB (old
-ones are pruned).
-
 ## The image
 
 CI publishes the image to the GitHub Container Registry for **linux/amd64**
@@ -342,6 +254,98 @@ Compose reads the calling shell's environment before the stack's `.env`.
 Use `CODEX_TZ` to configure the timezone. A bare `TZ` no longer overrides the
 UTC default. Use the prefixed probe and backoff variables in `.env.example`
 to keep other stacks' settings from affecting this one.
+
+## Operations cheat-sheet
+
+For connection problems, see the [recovery playbook](#recovery-playbook).
+For a new release, see [Updating](#updating).
+
+```bash
+docker logs -f codex                          # supervisor + app-server logs
+docker ps                                     # unhealthy = needs you (see the state table)
+docker exec codex codex-rc-status             # bridge status, ~20ms
+docker exec codex codex-rc-status --require-idle  # check for active work before maintenance
+docker exec -it codex codex-login             # sign in / re-sign in, live
+docker exec -it codex codex-login --force     # replace a working login
+docker exec -it codex codex-pair              # pairing code for a new client, waits for the claim
+docker exec codex cat /run/codex/state        # supervisor state
+docker exec codex cat /run/codex/state-history
+docker exec codex cat /run/codex/bridge-status
+docker exec codex tail -50 /run/codex/codex.log
+docker exec -it codex bash                    # a shell next to the agent
+docker exec codex sqlite3 /root/.codex/logs_2.sqlite \
+  "select datetime(ts,'unixepoch'), level, feedback_log_body from logs \
+   where target like '%remote_control%' order by id desc limit 20"
+```
+
+`bridge-status`, `codex.log`, `codex-rc-status` and `codex-pair` all
+need a running app-server, so they are absent or fail while the supervisor is
+parked in `login-required` or `fatal`. `state`, `state-history` and the sqlite
+log survive everything.
+
+## Persistence: what the phone remembers
+
+`./data/codex` must survive, or every paired client has to re-pair:
+
+- `auth.json` — the login itself (mode 0600)
+- `installation_id` — the device identity sent on every connect; regenerated
+  if deleted
+- `state_5.sqlite` (+`-wal`/`-shm`) — holds `remote_control_enrollments`
+  (`websocket_url`, `account_id`, `server_id`, `environment_id`, …). The
+  hostname is **not** part of the primary key, so renaming the container does
+  not orphan the enrollment
+- `config.toml`, `skills/`
+
+The supervisor logs the device name and `installation_id` at every boot — a
+changed installation id is the signal that pairing is about to break.
+
+## Recovery playbook
+
+**`login-required`** — the supervisor has no usable ChatGPT grant, so there is
+**no app-server running at all**: `codex-rc-status` and `codex remote-control
+pair` both fail until this clears, which is expected. Read the code from
+`docker logs codex` (or your webhook) and use it, or run
+`docker exec -it codex codex-login` for a fresh one. Nothing needs restarting.
+
+If the supervisor escalated here from a *working* login it thought was
+rejected, it restores the previous credential automatically when nobody signs
+in, and retries with it — so a false alarm heals itself rather than leaving
+you locked out.
+
+**`bridge-errored`** — the login is fine but the host cannot reach ChatGPT.
+The app-server is already retrying on its own (30s-capped sawtooth), so the
+supervisor deliberately does **not** restart it; it bounces it once after
+`CODEX_BRIDGE_RESTART_MINUTES`. Check `docker exec codex codex-rc-status
+--json`, then egress to `chatgpt.com`, then OpenAI status. Nothing to do
+locally in most cases.
+
+**`probe-failed`** — the container cannot read its own status. Usually the
+experimental JSON-RPC method moved in a Codex release. Rebuild (`./build.sh`)
+— the build asserts the method exists and will fail loudly instead.
+
+**Re-pairing a phone** — pairing survives recreation as long as
+`./data/codex` does. If `installation_id` changes (it is regenerated when
+deleted), every client must pair again: `docker exec -it codex codex-pair`.
+
+## Updating
+
+```bash
+cd /docker/codex
+docker compose pull && ./recreate.sh    # the published image
+./build.sh && ./recreate.sh             # or build it here
+```
+
+`build.sh` resolves the newest Codex release and passes it as a build arg.
+Plain `docker compose build --pull` is **not** enough on its own: with
+`CODEX_VERSION=latest` the install layer has a constant cache key, so the
+build is a no-op and the image keeps shipping the release it was first built
+with.
+
+The supervisor checks the release channel every `CODEX_UPDATE_INTERVAL_HOURS`
+and logs (and pushes) when a newer release exists. `CODEX_AUTO_UPDATE=1`
+installs into `./data/codex` instead and bounces the app-server — convenient,
+but it skips the build-time schema assertion and each release is ~324MB (old
+ones are pruned).
 
 ## Known limits
 
