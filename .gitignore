@@ -5,3 +5,4 @@ data/
 compose.override.yaml
 NOTES.local.md
 __pycache__/
+*.pyc
