@@ -172,34 +172,40 @@ TEST_RECREATE_INVALID=0
 printf 'PASS: sibling revalidates changed configuration before deployment\n'
 
 # Execute the actual delayed sibling command as well as the direct path.
-run_case container --force-recreate
-check_calls container
-for mode in host sibling; do
-  for scenario in idle legacy missing active changed_id restarted; do
-    TEST_RECREATE_GUARD_EXIT=0 TEST_RECREATE_PROOF=codex-idle-v1 TEST_RECREATE_DRIFT=''
-    case "$scenario" in
-      legacy) TEST_RECREATE_PROOF='connected (server=old installation=id environment=none)' ;;
-      missing) TEST_RECREATE_PROOF='' ;;
-      active) TEST_RECREATE_GUARD_EXIT=1 ;;
-      changed_id) TEST_RECREATE_DRIFT=id ;;
-      restarted) TEST_RECREATE_DRIFT=time ;;
-    esac
-    : > "$TEST_RECREATE_CAPTURE"
-    rm -f "$TEST_RECREATE_CAPTURE.probed"
-    result=0
-    if [[ "$mode" == host ]]; then
-      run_case host --force-recreate || result=$?
-    else
-      bash "$TEST_RECREATE_CAPTURE.sibling" > "$work/output" 2>&1 || result=$?
-    fi
-    [[ -e "$TEST_RECREATE_CAPTURE.probed" ]]
-    if [[ "$scenario" == idle ]]; then
-      [[ "$result" == 0 ]]
-      grep -q '"compose", "up", "-d", "--remove-orphans", "--force-recreate"' "$TEST_RECREATE_CAPTURE"
-    else
-      [[ "$result" != 0 ]]
-      if grep -q '"compose", "up"' "$TEST_RECREATE_CAPTURE"; then exit 1; fi
-    fi
+check_idle_guard() {
+  local mode scenario result suffix=''
+  if [[ $# == 1 ]]; then suffix=', "--force-recreate"'; fi
+  run_case container "$@"
+  check_calls container
+  for mode in host sibling; do
+    for scenario in idle legacy missing active changed_id restarted; do
+      TEST_RECREATE_GUARD_EXIT=0 TEST_RECREATE_PROOF=codex-idle-v1 TEST_RECREATE_DRIFT=''
+      case "$scenario" in
+        legacy) TEST_RECREATE_PROOF='connected (server=old installation=id environment=none)' ;;
+        missing) TEST_RECREATE_PROOF='' ;;
+        active) TEST_RECREATE_GUARD_EXIT=1 ;;
+        changed_id) TEST_RECREATE_DRIFT=id ;;
+        restarted) TEST_RECREATE_DRIFT=time ;;
+      esac
+      : > "$TEST_RECREATE_CAPTURE"
+      rm -f "$TEST_RECREATE_CAPTURE.probed"
+      result=0
+      if [[ "$mode" == host ]]; then
+        run_case host "$@" || result=$?
+      else
+        bash "$TEST_RECREATE_CAPTURE.sibling" > "$work/output" 2>&1 || result=$?
+      fi
+      [[ -e "$TEST_RECREATE_CAPTURE.probed" ]]
+      if [[ "$scenario" == idle ]]; then
+        [[ "$result" == 0 ]]
+        grep -Fq '"compose", "up", "-d", "--remove-orphans"'"$suffix"']' "$TEST_RECREATE_CAPTURE"
+      else
+        [[ "$result" != 0 ]]
+        if grep -q '"compose", "up"' "$TEST_RECREATE_CAPTURE"; then exit 1; fi
+      fi
+    done
   done
-done
+}
+check_idle_guard
+check_idle_guard --force-recreate
 printf 'PASS: direct and delayed paths require explicit idle proof and stable container identity even with force\n'
