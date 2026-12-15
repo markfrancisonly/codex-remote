@@ -246,8 +246,7 @@ does not guarantee that the check passed.
 
 Older images may ignore the new flag and report bridge connectivity. The
 script requires both exit status zero and the exact `codex-idle-v1` response.
-If upgrading from such an image, schedule a supervised maintenance window
-and check all sessions from outside the container before the first upgrade.
+See [Updating](#updating) before replacing an older image.
 Ordinary status and `--json` keep their existing bridge status exit codes.
 
 Compose reads the calling shell's environment before the stack's `.env`.
@@ -328,6 +327,22 @@ experimental JSON-RPC method moved in a Codex release. Rebuild (`./build.sh`)
 deleted), every client must pair again: `docker exec -it codex codex-pair`.
 
 ## Updating
+
+**Before the first upgrade**, check the installed helper from the Docker
+host during a quiet window. Run `docker exec codex codex-rc-status --require-idle`.
+Only `codex-idle-v1` with exit status zero confirms idle threads. The previous
+image can print `connected` and exit zero even with active work. Both normal
+and forced recreation refuse that response. Pulling a new image leaves the
+running helper unchanged.
+
+If the helper lacks this check, keep the current container running and arrange
+a supervised upgrade using a compatible idle check. Pause new work and verify
+all sessions and their descendants before replacement. If the check fails,
+resolve the failure before retrying.
+
+If you used a bare `TZ`, set `CODEX_TZ` in `.env` to retain that time zone.
+The default is UTC. Validate the resolved configuration with
+`docker compose config -q` before updating.
 
 ```bash
 cd /docker/codex
