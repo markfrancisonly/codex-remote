@@ -1,7 +1,6 @@
 # OpenAI Codex remote-control agent for a Docker host.
 #
-# Design notes (sibling of /docker/claude's Dockerfile, with one deliberate
-# inversion):
+# Design notes
 # - The Codex binary lives in the IMAGE, not in the persisted volume. The
 #   managed standalone tree is ~324MB per release and the installer never
 #   prunes old ones, and the process this container supervises

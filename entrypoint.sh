@@ -465,7 +465,7 @@ finally:
 # ANSI, re-emits in the standard log shape, keeps a bounded tail on disk for
 # post-mortems, and classifies the two failure families the supervisor must
 # act on. Classification happens HERE because the child never exits: there is
-# no exit-status moment to inspect, unlike the claude hub.
+# no exit-status moment to inspect.
 # ---------------------------------------------------------------------------
 relay() {
   python3 -u -c '

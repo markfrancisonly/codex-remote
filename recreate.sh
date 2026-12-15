@@ -1,21 +1,13 @@
 #!/usr/bin/env bash
 # recreate.sh — apply staged compose/.env changes to the codex stack.
 #
-# Safe to run from inside the claude hub (a different container), but NOT from
-# a Codex session running inside this container: recreating yourself kills
-# compose mid-recreate. When run in-container the `docker compose up -d` is
-# handed to a short-lived detached sibling; the paired ChatGPT host drops and
-# comes back in ~30-60s.
+# Use a detached sibling when replacing the container running this script.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-# Derived, never inherited: HOST_STACK_DIR is an unprefixed name that the
-# claude hub also exports, so a hub session's environment would otherwise
-# retarget this handoff at the wrong stack.
+# Ignore HOST_STACK_DIR inherited from a different stack.
 HOST_STACK_DIR="${SCRIPT_DIR}"
 
-# Only the codex container itself must hand off; every other container (the
-# claude hub included) can drive compose directly.
 in_self() { [[ -f /.dockerenv && "$(cat /etc/hostname 2>/dev/null)" == "$(docker inspect codex --format '{{.Config.Hostname}}' 2>/dev/null)" ]]; }
 
 codex_image() {
