@@ -1,13 +1,8 @@
-# The build context is the whole stack dir; data/ holds the live ChatGPT
-# credential, the sqlite state and (with CODEX_AUTO_UPDATE=1) a ~324MB
-# release tree. The Dockerfile uses none of it.
-data/
-*.md
-.env
-.env.example
-# Development files are not needed by the runtime image.
-.git/
-.github/
-tests/
-__pycache__/
-*.pyc
+# Only image inputs enter the build context; never auth, overrides or Git history.
+*
+!Dockerfile
+!entrypoint.sh
+!healthcheck.sh
+!codex-login.sh
+!codex-pair.sh
+!codex-rc-status.py

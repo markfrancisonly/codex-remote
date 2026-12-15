@@ -2,14 +2,11 @@
 
 A permanent Codex host for this Docker host: one container that runs 24/7,
 connects outbound to ChatGPT, and shows up in the ChatGPT mobile app as a
-device you can drive. It is the Codex counterpart to `/docker/claude`
-([claude-code-remote](https://github.com/markfrancisonly/claude-code-remote)),
-and deliberately mirrors its shape — supervisor
-entrypoint, state file, healthcheck, sibling-handoff recreate — while
-differing everywhere Codex actually behaves differently.
+device you can drive. A supervisor monitors the connection and reports its
+state through the container healthcheck.
 
 The container runs as root and mounts the Docker socket, which is
-root-equivalent on the host. Same trust posture as the claude hub.
+root-equivalent on the host.
 
 ```
 codex/
@@ -106,8 +103,8 @@ recreations and image rebuilds.
 - `codex login --with-api-key` **destroys an existing ChatGPT login** silently
   and with no network validation — it rewrites `auth.json` and drops the
   tokens. Don't run it in this container.
-- There is no hard grant lifetime to warn about (unlike claude.ai's ~30-day
-  `refreshTokenExpiresAt`): the access-token JWT is refreshed 5 minutes before
+- The grant has no fixed lifetime. Codex refreshes tokens automatically, and
+  the access-token JWT is refreshed 5 minutes before
   its `exp`, the refresh token rotates, and `auth.json` carries no expiry
   field at all. If the grant is ever revoked, the bridge starts failing and
   the supervisor escalates to `login-required` on its own.
@@ -320,16 +317,13 @@ the schema assertion runs for that architecture before the image is ready.
 
 Recreating this container from a Codex session running *inside* it would kill
 compose mid-recreate, so `./recreate.sh` hands `docker compose up -d` to a
-sibling container. Run from anywhere else (including the claude hub) it just
-runs compose directly. The sibling is kept after it exits, so a failed
-recreate can be read with `docker logs codex-recreate`.
+sibling container. Other callers run Compose directly. The sibling is kept
+after it exits so you can inspect failures with `docker logs codex-recreate`.
 
-Note that every `CODEX_`-prefixed knob in `.env` is prefixed on purpose:
-compose interpolates from the environment of whatever *invokes* it, and the
-claude hub exports `HOST_STACK_DIR`, `NETWORK_PROBE_URL` and
-`RECONNECT_BACKOFF_*` into its own container — deploying this stack from a hub
-session originally pointed the network probe at `api.anthropic.com` and the
-recreate handoff at `/docker/claude`.
+Compose reads the calling shell's environment before the stack's `.env`.
+Use `CODEX_TZ` to configure the timezone. A bare `TZ` no longer overrides the
+UTC default. Use the prefixed probe and backoff variables in `.env.example`
+to keep other stacks' settings from affecting this one.
 
 ## Known limits
 
