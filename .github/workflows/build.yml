@@ -46,6 +46,9 @@ jobs:
           for f in *.sh tests/*.sh; do bash -n "$f"; done
           python3 -m py_compile codex-rc-status.py
 
+      - name: Validate Compose file
+        run: docker compose --env-file .env.example -f compose.yaml config -q
+
       - name: Run offline regression tests
         run: |
           for t in tests/*.sh; do bash "$t"; done
