@@ -380,6 +380,12 @@ ones are pruned).
   documented cap; the supervisor bounds only its own `/run/codex/codex.log`.
   Worth a glance if the stack directory ever looks large.
 
+## Official references
+
+- [Codex CLI](https://developers.openai.com/codex/cli/) covers installation and sign-in.
+- [App Server](https://developers.openai.com/codex/app-server/) describes the protocol used by the status command.
+- [Configuration reference](https://developers.openai.com/codex/config-reference/) lists the settings available in `config.toml`.
+
 ## Contributing
 
 Offline regression checks exercise supervisor recovery, health reporting, and
