@@ -103,8 +103,8 @@ recreations and image rebuilds.
 - `codex login --with-api-key` **destroys an existing ChatGPT login** silently
   and with no network validation — it rewrites `auth.json` and drops the
   tokens. Don't run it in this container.
-- The grant has no fixed lifetime. Codex refreshes tokens automatically, and
-  the access-token JWT is refreshed 5 minutes before
+- The grant has no fixed lifetime. Codex refreshes the access-token JWT
+  5 minutes before
   its `exp`, the refresh token rotates, and `auth.json` carries no expiry
   field at all. If the grant is ever revoked, the bridge starts failing and
   the supervisor escalates to `login-required` on its own.
@@ -319,6 +319,24 @@ Recreating this container from a Codex session running *inside* it would kill
 compose mid-recreate, so `./recreate.sh` hands `docker compose up -d` to a
 sibling container. Other callers run Compose directly. The sibling is kept
 after it exits so you can inspect failures with `docker logs codex-recreate`.
+
+Both paths check the running container's ID and start time before and after
+`codex-rc-status --require-idle`. The check reads thread metadata twice,
+including archived descendants, and checks loaded membership again. Active
+work, changing membership, incomplete replies and socket failures all block
+replacement. Keep new requests paused until the replacement starts. The
+observations cannot prevent a new turn from starting.
+
+`./recreate.sh --force-recreate` also checks for idle threads. Use it to
+refresh mounted configuration even when Compose sees no service change.
+Check `docker logs codex-recreate` after a handoff. Launching the sibling
+does not guarantee that the check passed.
+
+Older images may ignore the new flag and report bridge connectivity. The
+script requires both exit status zero and the exact `codex-idle-v1` response.
+If upgrading from such an image, schedule a supervised maintenance window
+and check all sessions from outside the container before the first upgrade.
+Ordinary status and `--json` keep their existing bridge status exit codes.
 
 Compose reads the calling shell's environment before the stack's `.env`.
 Use `CODEX_TZ` to configure the timezone. A bare `TZ` no longer overrides the

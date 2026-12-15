@@ -7,13 +7,17 @@ newline JSON gets the connection closed with zero bytes, and
 `codex app-server proxy` relays bytes without framing (broken in 0.154.0).
 So do the HTTP/1.1 Upgrade by hand, then send masked text frames.
 
-Exit codes (the healthcheck and the supervisor both branch on these):
+With --require-idle, only two stable idle observations produce the success
+marker and exit 0. All other outcomes block recreation.
+
+Status exit codes (the healthcheck and the supervisor both branch on these):
   0 connected   3 connecting   4 errored   5 disabled
   2 socket absent / not listening      1 protocol error or timeout
 """
 import base64
 import json
 import os
+import re
 import socket
 import sys
 import time
@@ -146,20 +150,16 @@ class Conn:
             pass
 
 
+def initialize_params():
+    return {
+        "clientInfo": {"name": "codex-rc-status", "version": "1"},
+        "capabilities": {"experimentalApi": True},
+    }
+
+
 def read_status(conn):
     """Return the RemoteControlStatusReadResponse payload."""
-    conn.send(
-        {
-            "id": 1,
-            "method": "initialize",
-            "params": {
-                "clientInfo": {"name": "codex-rc-status", "version": "1"},
-                # remoteControl/status/read is gated on this capability;
-                # without it the server answers -32600.
-                "capabilities": {"experimentalApi": True},
-            },
-        }
-    )
+    conn.send({"id": 1, "method": "initialize", "params": initialize_params()})
     conn.send({"method": "initialized", "params": {}})
     conn.send({"id": 2, "method": "remoteControl/status/read"})
 
@@ -203,7 +203,148 @@ def read_status(conn):
                     fallback = params
 
 
+THREAD_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+SOURCES = ["cli", "vscode", "exec", "appServer", "subAgent", "subAgentReview",
+           "subAgentCompact", "subAgentThreadSpawn", "subAgentOther", "unknown"]
+PAGE_SIZE = 100
+
+
+def idle_rpc(conn):
+    """Read metadata only. A bridge notification is never a thread response."""
+    def request(method, params):
+        key = os.urandom(16).hex()
+        conn.send({"id": key, "method": method, "params": params})
+        while True:
+            if time.monotonic() >= conn.deadline:
+                raise TimeoutError("idle check timed out")
+            data = conn.recv_message()
+            if data is None:
+                continue
+            try:
+                messages = [json.loads(data)]
+            except ValueError:
+                messages = [json.loads(line) for line in data.splitlines() if line.strip()]
+            for message in messages:
+                if not isinstance(message, dict):
+                    raise ValueError("invalid RPC message")
+                if message.get("id") != key or "method" in message:
+                    continue
+                if "error" in message or not isinstance(message.get("result"), dict):
+                    raise ValueError("idle RPC failed")
+                return message["result"]
+
+    request("initialize", initialize_params())
+    conn.send({"method": "initialized", "params": {}})
+    return request
+
+
+def pages(rpc, method, **params):
+    cursors = set()
+    for _ in range(32):
+        result = rpc(method, {"limit": PAGE_SIZE, **params})
+        rows = result.get("data")
+        if not isinstance(rows, list) or len(rows) > PAGE_SIZE:
+            raise ValueError("invalid thread page")
+        yield from rows
+        cursor = result.get("nextCursor")
+        if cursor is None:
+            return
+        if (not rows or not isinstance(cursor, str) or not 0 < len(cursor) <= 4096
+                or cursor in cursors):
+            raise ValueError("invalid thread pagination")
+        cursors.add(cursor)
+        params["cursor"] = cursor
+    raise ValueError("thread pagination incomplete")
+
+
+def thread_id(value):
+    if not isinstance(value, str) or not THREAD_ID.fullmatch(value):
+        raise ValueError("invalid thread identity")
+    return value
+
+
+def loaded_threads(rpc):
+    loaded = set()
+    for value in pages(rpc, "thread/loaded/list"):
+        if thread_id(value) in loaded:
+            raise ValueError("duplicate loaded thread")
+        loaded.add(value)
+    return loaded
+
+
+def parent_id(row):
+    parent = row.get("parentThreadId")
+    source = row.get("source")
+    agent = source.get("subAgent") if isinstance(source, dict) else None
+    if isinstance(agent, dict) and "thread_spawn" in agent:
+        spawn = agent["thread_spawn"]
+        if not isinstance(spawn, dict) or not parent or spawn.get("parent_thread_id") != parent:
+            raise ValueError("inconsistent thread parent")
+    return thread_id(parent) if parent is not None else None
+
+
+def idle_snapshot(rpc):
+    loaded = loaded_threads(rpc)
+    trees = {}
+    known = loaded.copy()
+    for root in loaded:
+        tree = trees[root] = {}
+        for archived in (False, True):
+            for row in pages(rpc, "thread/list", ancestorThreadId=root, archived=archived,
+                             sourceKinds=SOURCES, useStateDbOnly=True):
+                if not isinstance(row, dict):
+                    raise ValueError("invalid descendant")
+                child = thread_id(row.get("id"))
+                parent = parent_id(row)
+                if child == root or child in tree or parent is None:
+                    raise ValueError("invalid descendant tree")
+                tree[child] = parent
+                known.add(child)
+
+    nodes = {}
+    for key in known:
+        row = rpc("thread/read", {"threadId": key, "includeTurns": False}).get("thread")
+        if not isinstance(row, dict) or row.get("id") != key:
+            raise ValueError("thread identity changed")
+        status = row.get("status")
+        state = status.get("type") if isinstance(status, dict) else None
+        if state == "active":
+            raise ValueError("active thread")
+        if state != "idle" and not (state == "notLoaded" and key not in loaded):
+            raise ValueError("unknown thread state")
+        nodes[key] = (parent_id(row), state)
+
+    # Reconstruct membership independently from reads. Detect cycles, missing
+    # intermediate parents, omitted loaded children and inconsistent listings.
+    expected = {root: {} for root in loaded}
+    for child, (parent, _) in nodes.items():
+        seen = {child}
+        ancestor = parent
+        while ancestor in nodes:
+            if ancestor in seen:
+                raise ValueError("cyclic thread ancestry")
+            seen.add(ancestor)
+            if ancestor in loaded:
+                expected[ancestor][child] = parent
+            ancestor = nodes[ancestor][0]
+    if expected != trees:
+        raise ValueError("incomplete or changed ancestry")
+    return loaded, nodes
+
+
+def require_idle(conn):
+    rpc = idle_rpc(conn)
+    first = idle_snapshot(rpc)
+    time.sleep(0.05)
+    if idle_snapshot(rpc) != first or loaded_threads(rpc) != first[0]:
+        raise ValueError("thread inventory changed")
+
+
 def main():
+    if sys.argv[1:] not in ([], ["--json"], ["--require-idle"]):
+        print("Usage: codex-rc-status [--json | --require-idle]", file=sys.stderr)
+        return 1
+    idle = "--require-idle" in sys.argv
     want_json = "--json" in sys.argv
     try:
         conn = Conn(SOCK)
@@ -217,9 +358,16 @@ def main():
 
     try:
         conn.handshake()
+        if idle:
+            require_idle(conn)
+            print("codex-idle-v1")
+            return 0
         payload = read_status(conn)
     except (OSError, EOFError, ValueError, TimeoutError) as exc:
-        print(json.dumps({"status": "error", "error": str(exc)}) if want_json else "probe failed: %s" % exc)
+        if idle:
+            print("Cannot confirm idle threads", file=sys.stderr)
+        else:
+            print(json.dumps({"status": "error", "error": str(exc)}) if want_json else "probe failed: %s" % exc)
         return 1
     finally:
         conn.close()
