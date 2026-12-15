@@ -705,9 +705,10 @@ updater_loop() {
       # The installer keeps every release it ever downloaded (~324MB each).
       # Keep the two newest so a broken release can be rolled back by
       # re-pointing `current`, rather than re-downloading blind.
-      local stale
-      stale="$(ls -1dt "${CODEX_HOME}"/packages/standalone/releases/*/ 2>/dev/null | tail -n +3 || true)"
-      [[ -n "${stale}" ]] && rm -rf ${stale} 2>/dev/null || true
+      local stale_dir
+      while IFS= read -r -d '' stale_dir; do
+        rm -rf -- "${stale_dir}" 2>/dev/null || true
+      done < <(ls -1dt --zero -- "${CODEX_HOME}"/packages/standalone/releases/*/ 2>/dev/null | tail -z -n +3)
       log "Updated to $(codex_version); restarting the app-server."
       request_restart "codex ${latest}"
     else
